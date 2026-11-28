@@ -1,0 +1,118 @@
+<!doctype html><html lang="ur-Latn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shaikh Pro Bot</title>
+<style>
+:root{color-scheme:dark;--bg:#0b171a;--panel:#122427;--fg:#e5f1ef;--muted:#91aaac;--accent:#35c4c9;--up:#45d08a;--down:#ff746a}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:26px}h1 span{color:var(--accent)}p{margin:0}
+.card,.msg{background:var(--panel);border-radius:10px;padding:10px 12px}
+.card{display:flex;justify-content:space-between}.UP{color:var(--up)}.DOWN{color:var(--down)}
+.msg{white-space:pre-wrap}.me{align-self:flex-end;background:#1d4a4e}
+form{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:8px 0}
+input,button{font:inherit;border-radius:8px;border:1px solid #2c4a4e;background:var(--panel);color:var(--fg);padding:11px}
+input{flex:1;min-width:0}button{background:var(--accent);color:#062022;font-weight:600;border:0}
+#chat,#markets{display:flex;flex-direction:column;gap:8px}small{color:var(--muted)}
+</style></head><body><main>
+<h1>Shaikh <span>Pro Bot</span></h1><p><small id="mode">Sawal poochein, jaise "market kaisi hai?"</small></p>
+<details id="set"><summary>Live data key lagayen</summary><p><small>Twelve Data ki key. Sirf is phone ke browser mein save hoti hai.</small></p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="key" type="password" aria-label="API key" autocomplete="off"><button type="button" id="saveKey">Save</button></div></details>
+<div id="markets"></div><div id="chat" aria-live="polite"></div>
+<form id="form"><input id="q" aria-label="Sawal" placeholder="Sawal likhein" maxlength="300">
+<button type="button" id="mic">Bolein</button><button id="go">Bhejein</button></form>
+<small>Seekhne ke liye. Trading ka mashwara nahi. Paisa doob sakta hai.</small>
+</main><script>
+// har market ke naam jin se sawal mein pehchana jaye
+const NAMES = {
+  "EUR/USD": /\b(eur|euro)/, "GBP/USD": /\b(gbp|pound)/, "USD/JPY": /\b(jpy|yen)/,
+  "BTC/USD": /\b(btc|bitcoin)/, "ETH/USD": /\b(eth\b|ether)/,
+  "XAU/USD": /\b(xau|gold|sona\b|sone\b)/, "XAG/USD": /\b(xag|silver|chandi)/
+};
+const PAIRS = Object.keys(NAMES);
+const GROUPS = [[/crypto|cryto/, ["BTC/USD", "ETH/USD"]], [/forex|currency/, ["EUR/USD", "GBP/USD", "USD/JPY"]], [/metal/, ["XAU/USD", "XAG/USD"]]];
+
+// sawal mein jis market ka zikr ho sirf wahi, warna sab (data limit bachti hai)
+function pick(question) {
+  const q = question.toLowerCase();
+  const found = PAIRS.filter(p => NAMES[p].test(q) || GROUPS.some(([re, list]) => re.test(q) && list.includes(p)));
+  return found.length ? found : PAIRS;
+}
+
+const sma = (a, n) => a.slice(-n).reduce((s, x) => s + x, 0) / n;
+
+function rsi(a, n = 14) {
+  let g = 0, l = 0;
+  for (let i = a.length - n; i < a.length; i++) { const d = a[i] - a[i - 1]; d > 0 ? g += d : l -= d; }
+  return g + l === 0 ? 50 : 100 * g / (g + l);
+}
+
+function analyse(candles, now, step) {
+  if (candles.length < 30) return { signal: "NONE", note: "Data kam hai" };
+  const closes = candles.map(c => c.close), last = candles[candles.length - 1];
+  const r = rsi(closes), fast = sma(closes, 5), slow = sma(closes, 20), recent = closes.slice(-30);
+  const info = {
+    time: last.time, price: last.close, rsi: Math.round(r), trend: fast > slow ? "upar" : "neeche",
+    support: Math.min(...recent), resistance: Math.max(...recent)
+  };
+  // aakhri candle 15 minute se purani: market band ya data ruka hua
+  if (now - (last.time + step) > 3 * step) return { ...info, signal: "STALE", note: "Market band hai ya data purana hai" };
+  let signal = "WAIT";
+  if (fast > slow && r > 50 && r < 70) signal = "UP";
+  if (fast < slow && r < 50 && r > 30) signal = "DOWN";
+  return { ...info, signal };
+}
+
+const result = (signal, start, end) => start === end ? "DRAW" : (end > start) === (signal === "UP") ? "WIN" : "LOSS";
+
+function stats(record) {
+  const win = record.filter(s => s.result === "WIN").length, loss = record.filter(s => s.result === "LOSS").length;
+  return { win, loss, rate: win + loss ? Math.round(100 * win / (win + loss)) : null };
+}
+
+function explain(question, markets, s) {
+  const q = question.toLowerCase();
+  if (/record|accuracy|result|nateeja/.test(q))
+    return s.rate === null ? "Abhi record mein koi mukammal signal nahi." : `Ab tak ${s.win} win aur ${s.loss} loss. Win rate ${s.rate} feesad.`;
+  return markets.map(m => {
+    if (m.signal === "STALE" || m.signal === "NONE" || m.signal === "ERROR") return `${m.pair}: ${m.note}. Koi signal nahi.`;
+    const say = { UP: "upar ka signal hai", DOWN: "neeche ka signal hai", WAIT: "saaf signal nahi, intezar karein" }[m.signal];
+    return `${m.pair}: trend ${m.trend} hai, RSI ${m.rsi}. ${say}.`;
+  }).join("\n") + "\nYaad rahe, yeh andaza hai, guarantee nahi.";
+}
+
+const $=id=>document.getElementById(id);let busy=false,key="",record=[],calls=[];const cache={},STEP=3e5,HOLD=3;
+try{key=localStorage.getItem("tdkey")||"";record=JSON.parse(localStorage.getItem("rec"))||[]}catch(e){}
+function store(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+$("saveKey").onclick=()=>{key=$("key").value.trim();store("tdkey",key);$("key").value="";$("set").open=false;for(const p in cache)delete cache[p];add(key?"Key save ho gayi. Ab sawal poochein.":"Key hata di. Ab demo data chalega.")};
+function demo(pair){let p={"USD/JPY":151,"BTC/USD":60000,"ETH/USD":2000,"XAU/USD":3000,"XAG/USD":35}[pair]||1.1;const end=Math.floor(Date.now()/STEP)*STEP;
+ return Array.from({length:60},(_,i)=>({time:end-(60-i)*STEP,close:p*=1+(Math.random()-.5)*.001}))}
+async function load(pair){
+ if(!key)return demo(pair);const now=Date.now();calls=calls.filter(t=>now-t<60e3);
+ if(calls.length>=8)throw new Error("Data limit: aik minute baad try karein");calls.push(now);
+ const q=new URLSearchParams({symbol:pair,interval:"5min",outputsize:"100",timezone:"UTC",apikey:key});
+ const j=await(await fetch("https://api.twelvedata.com/time_series?"+q)).json();
+ if(!Array.isArray(j.values))throw new Error(j.message||"Data nahi mila");
+ return j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z"),close:Number(v.close)})).filter(c=>c.time+STEP<=now).sort((a,b)=>a.time-b.time)}
+async function look(pair){
+ const slot=Math.floor(Date.now()/STEP);
+ if(!cache[pair]||cache[pair].slot!==slot){const c=await load(pair);cache[pair]={slot,c};
+  if(key)for(const s of record){if(s.pair!==pair||s.result)continue;const e=c.find(x=>x.time===s.time+HOLD*STEP);if(e)s.result=result(s.signal,s.price,e.close)}}
+ const info=analyse(cache[pair].c,Date.now(),STEP);
+ if(key&&(info.signal==="UP"||info.signal==="DOWN")&&!record.some(s=>s.pair===pair&&s.time===info.time))record.push({pair,time:info.time,signal:info.signal,price:info.price,result:null});
+ return{pair,...info}}
+function add(text,me){const d=document.createElement("div");d.className="msg"+(me?" me":"");d.textContent=text;$("chat").append(d);d.scrollIntoView({block:"nearest"})}
+function speak(t){if(!window.speechSynthesis)return;const u=new SpeechSynthesisUtterance(t),v=speechSynthesis.getVoices().find(v=>/^(hi|ur|en-IN)/i.test(v.lang));if(v){u.voice=v;u.lang=v.lang}speechSynthesis.cancel();speechSynthesis.speak(u)}
+async function ask(question){
+ if(busy)return;busy=true;$("go").disabled=true;add(question,true);
+ try{
+  const markets=[];for(const p of pick(question)){try{markets.push(await look(p))}catch(x){markets.push({pair:p,signal:"ERROR",note:x.message})}}
+  record=record.slice(-2000);store("rec",JSON.stringify(record));
+  const s=stats(record),j={demo:!key,markets,stats:s,answer:explain(question,markets,s)+(key?"":"\nYeh demo (farzi) data hai.")};
+  $("mode").textContent=(j.demo?"DEMO data (farzi)":"Live data, 5 minute candle")+" | Record: "+j.stats.win+" win, "+j.stats.loss+" loss";
+  $("markets").replaceChildren(...j.markets.map(m=>{const d=document.createElement("div");d.className="card";const a=document.createElement("span"),b=document.createElement("b");a.textContent=m.pair;b.textContent=m.signal;b.className=m.signal;d.append(a,b);return d}));
+  add(j.answer);speak(j.answer);
+ }catch(e){add("Masla: "+e.message)}finally{busy=false;$("go").disabled=false}
+}
+$("form").onsubmit=e=>{e.preventDefault();const q=$("q").value.trim()||"market kaisi hai?";$("q").value="";ask(q)};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(!SR)$("mic").hidden=true;else $("mic").onclick=()=>{const s=new SR();s.lang="en-IN";s.onresult=e=>ask(e.results[0][0].transcript);s.onerror=()=>add("Awaaz samajh nahi aayi. Dobara bolein ya likhein.");try{s.start()}catch(e){}};
+</script></body></html>
